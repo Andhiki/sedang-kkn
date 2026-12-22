@@ -1,8 +1,8 @@
+import asyncio
 import json
 import os
 import random
 import re
-import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -17,7 +17,9 @@ from utils.simaster import Simaster
 
 log = get_logger("proker_presensi")
 
-RESULT_FILE = Path(os.getenv("REPORT_DIR", "reports")) / "proker-result.json"
+
+def _get_result_file() -> Path:
+  return Path(os.getenv("REPORT_DIR", "reports")) / "proker-result.json"
 
 
 _ID_MONTHS = {
@@ -106,16 +108,17 @@ def _filter_to_today(unattended: list[dict], today: date | None = None) -> tuple
 
 
 def _write_result_json(results: list[dict]):
+  result_file = _get_result_file()
   try:
-    RESULT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(RESULT_FILE, "w", encoding="utf-8") as f:
+    result_file.parent.mkdir(parents=True, exist_ok=True)
+    with open(result_file, "w", encoding="utf-8") as f:
       json.dump(
         {"generated_at": datetime.now().isoformat(), "type": "proker_presensi", "results": results},
         f,
         indent=2,
         ensure_ascii=False,
       )
-    log.info("proker-result.json written to %s (%d users)", RESULT_FILE, len(results))
+    log.info("proker-result.json written to %s (%d users)", result_file, len(results))
   except Exception as e:
     log.error("Failed to write proker-result.json: %s", e)
 
@@ -268,7 +271,7 @@ async def _process_single_user(
 
       if throttle:
         delay = random.uniform(2.0, 10.0)
-        time.sleep(delay)
+        await asyncio.sleep(delay)
 
     result["posted_count"] = posted
     await session.aclose()
@@ -325,26 +328,42 @@ async def handle_proker_presensi(dry_run: bool = False, throttle: bool = True) -
   if throttle and not dry_run:
     startup_delay = random.uniform(0, 10)
     log.info("Startup throttle: sleeping %.1fs before first proker presensi", startup_delay)
-    time.sleep(startup_delay)
+    await asyncio.sleep(startup_delay)
 
   results = []
   usernames = list(valid_creds.keys())
   random.shuffle(usernames)
 
-  for idx, username in enumerate(usernames, 1):
-    password = valid_creds[username]
-    print(f"Processing proker presensi for {username}...")
+  if not throttle:
+    try:
+      concurrency = max(1, int(os.getenv("GROUP_CONCURRENCY", "4")))
+    except ValueError:
+      concurrency = 4
+    sem = asyncio.Semaphore(concurrency)
 
-    user_result = await _process_single_user(
-      username, password, locations, user_locations, default_location, dry_run=dry_run, throttle=throttle
-    )
-    results.append(user_result)
+    async def _bounded(u: str, p: str):
+      async with sem:
+        print(f"Processing proker presensi for {u}...")
+        return await _process_single_user(
+          u, p, locations, user_locations, default_location, dry_run=dry_run, throttle=False
+        )
 
-    # Throttle between users
-    if throttle and idx < len(usernames):
-      delay = random.uniform(10.0, 30.0)
-      log.info("Throttling %.1fs before next user", delay)
-      time.sleep(delay)
+    results = await asyncio.gather(*[_bounded(u, valid_creds[u]) for u in usernames])
+  else:
+    for idx, username in enumerate(usernames, 1):
+      password = valid_creds[username]
+      print(f"Processing proker presensi for {username}...")
+
+      user_result = await _process_single_user(
+        username, password, locations, user_locations, default_location, dry_run=dry_run, throttle=throttle
+      )
+      results.append(user_result)
+
+      # Throttle between users
+      if idx < len(usernames):
+        delay = random.uniform(10.0, 30.0)
+        log.info("Throttling %.1fs before next user", delay)
+        await asyncio.sleep(delay)
 
   _print_summary(results)
   _write_result_json(results)

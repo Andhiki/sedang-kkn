@@ -415,7 +415,7 @@ def get_sub_entry_details_from_user(
   use_ai = False
   if gen.is_generative_ai_available() and not (edit_mode and description):
     provider = os.getenv("AI_PROVIDER", "gemini").lower()
-    use_ai = Confirm.ask(f"[blue]󰫢 [/]{provider.title()} AI is available. Generate description and results?", default=False)
+    use_ai = Confirm.ask(f"[blue][AI][/] {provider.title()} AI is available. Generate description and results?", default=False)
 
   if use_ai:
     entry_title = sub_entry.get("title") if sub_entry else None

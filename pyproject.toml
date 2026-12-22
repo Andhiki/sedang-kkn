@@ -1,7 +1,7 @@
 [project]
   name            = "vnext-checkpoint"
   version         = "0.1.0"
-  description     = "Add your description here"
+  description     = "KKN-PPM UGM automation CLI for SIMASTER daily check-ins, logbooks, and reports"
   readme          = "README.md"
   requires-python = ">=3.12"
   dependencies    = [

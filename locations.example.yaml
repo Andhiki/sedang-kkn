@@ -1,29 +1,29 @@
 # Multi-location check-in configuration.
-# Copy this file to locations.yaml and fill in your group's KKN sites.
+# Copy this file to `locations.yaml` and fill in your group's KKN sites.
+# Never commit `locations.yaml` if you want to keep your site coordinates private.
 #
-# Each location has a QR code value + GPS coordinates + radius (meters).
-# user_locations maps each username to a location name.
-# default_location is used for any username not listed in user_locations.
+# - `locations`: named KKN sites with their checkpoint QR value, lat/long, and radius (meters).
+# - `user_locations`: maps each member's SIMASTER username to a site name.
+# - `default_location`: fallback site for any username not listed in `user_locations`.
 #
-# If locations.yaml is absent, the tool falls back to the single-location
-# env vars (QR_CODE_VALUE, KKN_LOCATION_LATITUDE, KKN_LOCATION_LONGITUDE, KKN_LOCATION_RADIUS_METERS).
+# If `locations.yaml` does not exist, the app falls back to QR_CODE_VALUE + KKN_LOCATION_* in `.env`.
 
 locations:
-  site_a:
+  desa_a:
     qr_value: 123456
     latitude: -6.200000
     longitude: 106.816666
     radius: 50
 
-  site_b:
+  desa_b:
     qr_value: 654321
     latitude: -6.900000
     longitude: 107.600000
     radius: 50
 
 user_locations:
-  user1: site_a
-  user2: site_a
-  user3: site_b
+  alice.ugm: desa_a
+  bob.ugm: desa_a
+  charlie.ugm: desa_b
 
-default_location: site_a
+default_location: desa_a

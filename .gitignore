@@ -8,12 +8,17 @@ wheels/
 
 # Virtual environments
 .venv
+.venv/
+venv/
 
-# Environment Variables
+# Environment Variables (real secrets)
 .env
+.env.*
+!.env.example
 
 # Runtime artifacts
 logs/
+*.log
 .cache/
 reports/
 !reports/.gitkeep
@@ -25,3 +30,10 @@ locations.yaml
 # Credentials (contains passwords)
 credentials.json
 !credentials.json.example
+
+# Archived personal/unit-specific scripts
+archive/
+
+# OS / Editor files
+.DS_Store
+Thumbs.db

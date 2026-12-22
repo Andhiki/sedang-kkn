@@ -243,16 +243,32 @@ async def manage_sub_entry(kkn: KKN):
 
 
 async def handle_unattended_entries(kkn: KKN):
+  default_lat: float | None = None
+  default_long: float | None = None
+  radius = 100
   try:
     default_lat = float(os.getenv("KKN_LOCATION_LATITUDE", ""))
     default_long = float(os.getenv("KKN_LOCATION_LONGITUDE", ""))
-    radius = int(os.getenv("KKN_LOCATION_RADIUS_METERS", ""))
+    radius = int(os.getenv("KKN_LOCATION_RADIUS_METERS", "100"))
   except (TypeError, ValueError):
+    pass
+
+  if default_lat is None or default_long is None:
+    from utils.locations import load_location_config, resolve_location
+
+    locations, user_locations, default_location = load_location_config()
+    loc = resolve_location(kkn.simaster_account.username, locations, user_locations, default_location)
+    if loc:
+      default_lat = loc.latitude
+      default_long = loc.longitude
+      radius = loc.radius
+
+  if default_lat is None or default_long is None:
     print_log(
-      "Either one of the following is not set correctly in .env file:"
+      "Location coordinates are not configured in `.env` or `locations.yaml`:"
       "\n[#fab387]1[/][#89dceb].[white] KKN_LOCATION_LATITUDE[/]:[/] [yellow]float[/]"
       "\n[#fab387]2[/][#89dceb].[white] KKN_LOCATION_LONGITUDE[/]:[/] [yellow]float[/]"
-      "\n[#fab387]3[/][#89dceb].[white] QR_CODE_VALUE[/]:[/] [yellow]int[/]"
+      "\n[yellow]Set them in `.env` or configure `locations.yaml`.[/]"
     )
     return
 

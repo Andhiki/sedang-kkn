@@ -14,9 +14,16 @@ from utils.simaster import Simaster
 
 log = get_logger("group_report")
 
-REPORT_DIR = Path(os.getenv("REPORT_DIR", "reports"))
 
-GROUP_CONCURRENCY = int(os.getenv("GROUP_CONCURRENCY", "4"))
+def _get_report_dir() -> Path:
+  return Path(os.getenv("REPORT_DIR", "reports"))
+
+
+def _get_group_concurrency() -> int:
+  try:
+    return max(1, int(os.getenv("GROUP_CONCURRENCY", "4")))
+  except ValueError:
+    return 4
 
 
 def _build_group_summary_html(user_summaries: list[dict]) -> str:
@@ -143,9 +150,10 @@ async def show_group_hours() -> bool:
     print_log("No credentials found — set SIMASTER_CREDENTIALS or credentials.json", "ERROR")
     return False
 
-  log.info("Fetching hours for %d users (concurrency=%d)", len(creds), GROUP_CONCURRENCY)
+  concurrency = _get_group_concurrency()
+  log.info("Fetching hours for %d users (concurrency=%d)", len(creds), concurrency)
 
-  sem = asyncio.Semaphore(GROUP_CONCURRENCY)
+  sem = asyncio.Semaphore(concurrency)
 
   async def _bounded(u, p):
     async with sem:
@@ -221,10 +229,12 @@ async def generate_group_reports() -> bool:
     return False
 
   date_str = datetime.now().strftime("%Y-%m-%d")
+  concurrency = _get_group_concurrency()
+  report_dir = _get_report_dir()
   log.info("Starting group report for %d users", len(creds))
 
   summaries = []
-  sem = asyncio.Semaphore(GROUP_CONCURRENCY)
+  sem = asyncio.Semaphore(concurrency)
 
   async def _bounded(u, p):
     async with sem:
@@ -235,7 +245,7 @@ async def generate_group_reports() -> bool:
   summaries = await asyncio.gather(*tasks)
 
   # Group summary PDF
-  group_dir = REPORT_DIR / "group-summary"
+  group_dir = report_dir / "group-summary"
   group_dir.mkdir(parents=True, exist_ok=True)
   group_html = _build_group_summary_html(summaries)
   group_html_path = group_dir / f"{date_str}-group-summary.html"
@@ -248,11 +258,14 @@ async def generate_group_reports() -> bool:
 
     WeasyHTML(string=group_html).write_pdf(str(group_pdf_path))
     log.info("Group summary written to %s", group_pdf_path)
+  except (ImportError, OSError) as e:
+    log.warning("Group summary PDF skipped (WeasyPrint/GTK libraries unavailable): %s", e)
+    print_log("Group summary PDF skipped (WeasyPrint/GTK missing). HTML summary was still saved.", "WARN")
   except Exception as e:
     log.error("Failed to write group summary: %s", e, exc_info=True)
 
   # Write group-result.json
-  group_result_path = REPORT_DIR / "group-result.json"
+  group_result_path = report_dir / "group-result.json"
   try:
     with open(group_result_path, "w", encoding="utf-8") as f:
       json.dump({"generated_at": datetime.now().isoformat(), "users": summaries}, f, indent=2, ensure_ascii=False)
@@ -289,14 +302,14 @@ async def generate_group_reports() -> bool:
     for s in summaries:
       if s["status"] != "ok":
         continue
-      user_dir = REPORT_DIR / s["username"] / date_str
+      user_dir = report_dir / s["username"] / date_str
       if user_dir.exists():
         upload_directory(user_dir, [s["username"], date_str])
-    group_dir_path = REPORT_DIR / "group-summary"
+    group_dir_path = report_dir / "group-summary"
     if group_dir_path.exists():
       upload_directory(group_dir_path, ["group-summary"])
   else:
-    log.info("Drive not configured — reports kept locally in %s", REPORT_DIR)
+    log.info("Drive not configured — reports kept locally in %s", report_dir)
 
   hard_failures = [s for s in summaries if s["status"] not in ("ok", "network_error")]
   all_ok = len(hard_failures) == 0

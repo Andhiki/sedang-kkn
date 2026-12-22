@@ -1,7 +1,9 @@
 import asyncio
 import math
 import os
+import platform
 import random
+import sys
 from asyncio import Task
 from typing import Callable
 
@@ -9,6 +11,43 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import AnyFormattedText
 
 from ui.tui import console, prompt_session
+
+
+def is_windows() -> bool:
+  return sys.platform.startswith("win") or platform.system().lower() == "windows"
+
+
+def is_wsl() -> bool:
+  if sys.platform != "linux":
+    return False
+  try:
+    return "microsoft" in platform.release().lower() or "wsl" in platform.version().lower()
+  except Exception:
+    return False
+
+
+def configure_console_encoding() -> None:
+  """Ensure UTF-8 output and ANSI support on Windows consoles where possible."""
+  for stream in (sys.stdout, sys.stderr):
+    reconfigure = getattr(stream, "reconfigure", None)
+    if callable(reconfigure):
+      try:
+        reconfigure(encoding="utf-8", errors="replace")
+      except Exception:
+        pass
+
+  if is_windows():
+    try:
+      import ctypes
+
+      kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+      # Enable ENABLE_VIRTUAL_TERMINAL_PROCESSING (0x0004) on stdout (-11)
+      handle = kernel32.GetStdHandle(-11)
+      mode = ctypes.c_uint32()
+      if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+        kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+    except Exception:
+      pass
 
 
 async def async_input(prompt: str | AnyFormattedText = "", func: type | Callable = str, **kwargs):
@@ -54,10 +93,7 @@ def generate_random_points(lat: float, long: float, radius_m: int) -> tuple[str,
   new_lat = lat + delta_lat_deg
   new_long = long + delta_long_deg
 
-  new_lat = f"{new_lat:.6f}"
-  new_long = f"{new_long:.6f}"
-
-  return (new_lat, new_long)
+  return (f"{new_lat:.6f}", f"{new_long:.6f}")
 
 
 def env_bool(name: str, default: bool = False) -> bool:
@@ -82,4 +118,4 @@ def env_float(name: str, default: float) -> float:
 
 
 def get_usernames() -> list[str]:
-  return [u for u in os.getenv("USERNAMES", "").split(",") if u]
+  return [u.strip() for u in os.getenv("USERNAMES", "").split(",") if u.strip()]

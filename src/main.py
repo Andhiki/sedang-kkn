@@ -1,19 +1,28 @@
 import asyncio
 import os
 import sys
+from pathlib import Path
 
 from dotenv import load_dotenv
-from prompt_toolkit import HTML, PromptSession
-from tap import Tap
 
-import actions
-from ui.tui import console, print_choice, print_hours_summary, print_log, print_title, prompt_session
-from utils.attendance import handle_attendance, handle_check_status
-from utils.common import async_input, env_bool
-from utils.kkn import KKN
-from utils.logger import setup_logging
-from utils.simaster import Simaster
+# Ensure `src/` is importable even when invoked via console script entrypoint
+_SRC_DIR = str(Path(__file__).resolve().parent)
+if _SRC_DIR not in sys.path:
+  sys.path.insert(0, _SRC_DIR)
 
+# Load `.env` BEFORE importing local modules so any module reading env vars sees `.env` values.
+load_dotenv()
+
+from prompt_toolkit import HTML, PromptSession  # noqa: E402
+from tap import Tap  # noqa: E402
+
+import actions  # noqa: E402
+from ui.tui import clear_previous_line, console, print_choice, print_hours_summary, print_log, print_title, prompt_session  # noqa: E402
+from utils.attendance import handle_attendance, handle_attendance_async, handle_check_status  # noqa: E402
+from utils.common import async_input, configure_console_encoding, env_bool  # noqa: E402
+from utils.kkn import KKN  # noqa: E402
+from utils.logger import setup_logging  # noqa: E402
+from utils.simaster import Simaster  # noqa: E402
 
 
 class Parser(Tap):
@@ -25,6 +34,8 @@ class Parser(Tap):
   verify: bool = False  # After submit, verify each user's active session
   group_report: bool = False  # Generate per-user reports for all SIMASTER_CREDENTIALS
   proker_presensi: bool = False  # Post logbook attendance for unattended sub-entries (group)
+  setup: bool = False  # Run interactive setup wizard to create .env / config files
+  doctor: bool = False  # Check environment, dependencies, and configuration
 
   def configure(self):
     self.add_argument("-s", "--submit")
@@ -61,7 +72,7 @@ async def main_async(username: str, password: str):
 
     try:
       if choice == "1":
-        handle_attendance(username, password)
+        await handle_attendance_async(username, password)
       elif choice == "2":
         await actions.show_all_program(kkn_manager)
       elif choice == "3":
@@ -70,13 +81,13 @@ async def main_async(username: str, password: str):
         await actions.manage_sub_entry(kkn_manager)
       elif choice == "5":
         await actions.handle_unattended_entries(kkn_manager)
-        pass
       elif choice == "6":
         from utils.report import generate_report_interactive
 
         await generate_report_interactive(kkn_manager)
       elif choice == "7":
         if result := await actions.change_account():
+          await session.aclose()
           simaster_acc, session, kkn_manager = result
           username = simaster_acc.username
           password = simaster_acc.password
@@ -92,6 +103,7 @@ async def main_async(username: str, password: str):
         console.print("[yellow]Exiting...[/]")
         if kkn_manager.loader and not kkn_manager.loader.done():
           kkn_manager.loader.cancel()
+        await session.aclose()
         break
       else:
         print_log(f"Invalid Choice ({choice}). Please try again")
@@ -99,31 +111,71 @@ async def main_async(username: str, password: str):
       with console.status("Press Enter to return to the main menu...", spinner="dots"):
         await async_input()
 
-      # HACK: we need to remove the spinner somehow since it doesn't work with input()...
-      print("\033[A\033[K")
+      clear_previous_line()
     except (KeyboardInterrupt, asyncio.CancelledError, EOFError):
       print()
       print_log("Action interrupted! returning to Main Menu[#89dceb]...")
       print()
 
 
-def signal_handler(_sig, _frame):
-  print()
-  print_log("Program interrupted by user, exiting...")
-  os._exit(0)
+def _prompt_credentials() -> tuple[str, str]:
+  username = os.getenv("SIMASTER_USERNAME", "").strip()
+  password = os.getenv("SIMASTER_PASSWORD", "")
+
+  if not username:
+    if prompt_session is not None:
+      username = prompt_session.prompt(HTML('Username<delim fg="#89dceb">:</delim> ')).strip()
+    else:
+      username = input("Username: ").strip()
+
+  if not password:
+    if sys.stdin.isatty():
+      password = PromptSession().prompt(HTML('Password<delim fg="#89dceb">:</delim> '), is_password=True)
+    else:
+      import getpass
+
+      password = getpass.getpass("Password: ")
+
+  return username, password
 
 
 def main() -> int:
+  configure_console_encoding()
+  load_dotenv()
+
   args = Parser().parse_args()
   log = setup_logging(headless=args.headless)
 
+  if args.doctor:
+    from utils.setup import run_doctor
+
+    return run_doctor()
+
+  if args.setup:
+    from utils.setup import run_setup_wizard
+
+    return run_setup_wizard()
+
   if not args.headless:
     print_title()
+    if not Path(".env").exists() and not os.getenv("SIMASTER_USERNAME"):
+      from rich.prompt import Confirm
 
-  username = os.getenv("SIMASTER_USERNAME") or prompt_session.prompt(HTML('Username<delim fg="#89dceb">:</delim> '))
-  password = os.getenv("SIMASTER_PASSWORD") or PromptSession().prompt(
-    HTML('Password<delim fg="#89dceb">:</delim> '), is_password=True
-  )
+      if Confirm.ask("No `.env` found. Run the quick setup wizard now?", default=True):
+        from utils.setup import run_setup_wizard
+
+        run_setup_wizard()
+        if not os.getenv("SIMASTER_USERNAME"):
+          return 0
+
+  # --group_report or --proker_presensi alone can use SIMASTER_CREDENTIALS without operator SIMASTER_USERNAME
+  needs_operator_login = args.submit or args.check or args.report or args.dry_run or not (args.group_report or args.proker_presensi)
+  username, password = ("", "")
+  if needs_operator_login:
+    if args.headless and (not os.getenv("SIMASTER_USERNAME") or not os.getenv("SIMASTER_PASSWORD")):
+      print_log("SIMASTER_USERNAME and SIMASTER_PASSWORD must be set in `.env` or environment in --headless mode.", "ERROR")
+      return 1
+    username, password = _prompt_credentials()
 
   try:
     if args.submit:
@@ -196,5 +248,4 @@ def _generate_group_report() -> bool:
 
 
 if __name__ == "__main__":
-  load_dotenv()
   sys.exit(main())

@@ -1,4 +1,5 @@
 import os
+import time
 from typing import Literal
 
 from ui.tui import print_log
@@ -6,32 +7,79 @@ from utils.logger import get_logger
 
 log = get_logger("generative")
 
-type AIProvider = Literal["ollama", "gemini"]
+type AIProvider = Literal["ollama", "gemini", "openai", "openai_compatible"]
+
+_OPENAI_COMPAT_ALIASES = {"openai", "openai_compatible", "openai-compatible", "openrouter", "groq", "deepseek", "lmstudio", "custom"}
+
+
+def _get_provider() -> str:
+  return os.getenv("AI_PROVIDER", "gemini").strip().lower()
+
+
+def _build_chat_completions_url(base_url: str) -> str:
+  clean = base_url.strip().rstrip("/")
+  if clean.endswith("/chat/completions"):
+    return clean
+  if clean.endswith("/v1"):
+    return f"{clean}/chat/completions"
+  return f"{clean}/v1/chat/completions"
 
 
 def is_generative_ai_available() -> bool:
-  provider = os.getenv("AI_PROVIDER", "gemini").lower()
+  provider = _get_provider()
+  if provider in ("", "none", "off", "disabled", "false"):
+    return False
+
   if provider == "ollama":
     if not os.getenv("OLLAMA_BASE_URL"):
       print_log("OLLAMA_BASE_URL not found in environment variables.")
-      print_log("AI features will be disabled. Set it in your .env file to enable Ollama Cloud.")
+      print_log("AI features will be disabled. Set OLLAMA_BASE_URL in `.env` to enable Ollama.")
+      return False
+    return True
+
+  if provider in _OPENAI_COMPAT_ALIASES:
+    has_key = bool(os.getenv("OPENAI_API_KEY", "").strip())
+    has_base = bool(os.getenv("OPENAI_BASE_URL", "").strip())
+    if not has_key and not has_base:
+      print_log("OPENAI_API_KEY (or custom OPENAI_BASE_URL for local servers) not set in `.env`.")
+      print_log("AI features will be disabled.")
       return False
     return True
 
   if not os.getenv("GEMINI_API_KEY"):
     print_log("GEMINI_API_KEY not found in environment variables.")
-    print_log("AI features will be disabled. Set AI_PROVIDER=ollama or GEMINI_API_KEY in your .env file.")
+    print_log("AI features will be disabled. Set AI_PROVIDER=openai/ollama or GEMINI_API_KEY in `.env`.")
     return False
 
   return True
 
 
 def generate_content(prompt: str) -> str:
-  provider = os.getenv("AI_PROVIDER", "gemini").lower()
+  provider = _get_provider()
   print(f"Calling {provider} API...")
   try:
     if provider == "ollama":
-      return _generate_via_ollama(prompt)
+      return _generate_via_openai_compat(
+        prompt,
+        base_url=os.getenv("OLLAMA_BASE_URL", "https://ollama.com"),
+        api_key=os.getenv("OLLAMA_API_KEY"),
+        model=os.getenv("OLLAMA_MODEL", "qwen3.5:397b"),
+        temperature=float(os.getenv("OLLAMA_TEMPERATURE", os.getenv("AI_TEMPERATURE", "0.7"))),
+        timeout=float(os.getenv("OLLAMA_TIMEOUT", os.getenv("AI_TIMEOUT", "300.0"))),
+        max_retries=int(os.getenv("OLLAMA_MAX_RETRIES", os.getenv("AI_MAX_RETRIES", "3"))),
+        provider_label="Ollama",
+      )
+    if provider in _OPENAI_COMPAT_ALIASES:
+      return _generate_via_openai_compat(
+        prompt,
+        base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+        api_key=os.getenv("OPENAI_API_KEY"),
+        model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+        temperature=float(os.getenv("OPENAI_TEMPERATURE", os.getenv("AI_TEMPERATURE", "0.7"))),
+        timeout=float(os.getenv("OPENAI_TIMEOUT", os.getenv("AI_TIMEOUT", "120.0"))),
+        max_retries=int(os.getenv("OPENAI_MAX_RETRIES", os.getenv("AI_MAX_RETRIES", "3"))),
+        provider_label=provider,
+      )
     return _generate_via_gemini(prompt)
   except Exception as e:
     print_log(f"An error occurred during content generation: {e}", "ERROR")
@@ -39,15 +87,19 @@ def generate_content(prompt: str) -> str:
     return "Gagal menghasilkan konten dari AI."
 
 
-def _generate_via_ollama(prompt: str) -> str:
+def _generate_via_openai_compat(
+  prompt: str,
+  base_url: str,
+  api_key: str | None,
+  model: str,
+  temperature: float,
+  timeout: float,
+  max_retries: int,
+  provider_label: str = "OpenAI-compatible",
+) -> str:
   import httpx
-  import time
 
-  base_url = os.getenv("OLLAMA_BASE_URL", "https://ollama.com").rstrip("/")
-  api_key = os.getenv("OLLAMA_API_KEY")
-  model = os.getenv("OLLAMA_MODEL", "qwen3.5:397b")
-
-  url = f"{base_url}/v1/chat/completions"
+  url = _build_chat_completions_url(base_url)
   headers = {"Content-Type": "application/json"}
   if api_key:
     headers["Authorization"] = f"Bearer {api_key}"
@@ -56,19 +108,18 @@ def _generate_via_ollama(prompt: str) -> str:
     "model": model,
     "messages": [{"role": "user", "content": prompt}],
     "stream": False,
-    "temperature": float(os.getenv("OLLAMA_TEMPERATURE", "0.7")),
+    "temperature": temperature,
   }
 
-  timeout = float(os.getenv("OLLAMA_TIMEOUT", "300.0"))
-  max_retries = int(os.getenv("OLLAMA_MAX_RETRIES", "3"))
   last_exc: Exception | None = None
-
   for attempt in range(1, max_retries + 1):
     try:
       with httpx.Client(timeout=timeout, follow_redirects=True) as client:
         resp = client.post(url, json=payload, headers=headers)
         if resp.status_code == 301:
-          raise RuntimeError(f"Ollama base URL returned redirect. Check OLLAMA_BASE_URL in .env. Current: {base_url or '(empty)'}. For local Ollama use http://localhost:11434")
+          raise RuntimeError(
+            f"{provider_label} base URL returned redirect. Check base URL in .env. Current: {base_url or '(empty)'}."
+          )
         resp.raise_for_status()
         data = resp.json()
 
@@ -81,12 +132,25 @@ def _generate_via_ollama(prompt: str) -> str:
       return (content or "").strip()
     except (httpx.ReadTimeout, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.NetworkError) as e:
       last_exc = e
-      print_log(f"Ollama timeout/network attempt {attempt}/{max_retries}: {e}", "ERROR")
+      print_log(f"{provider_label} timeout/network attempt {attempt}/{max_retries}: {e}", "ERROR")
       if attempt < max_retries:
         time.sleep(2 * attempt)
       continue
 
-  raise RuntimeError(f"Ollama request failed after {max_retries} retries: {last_exc}")
+  raise RuntimeError(f"{provider_label} request failed after {max_retries} retries: {last_exc}")
+
+
+def _generate_via_ollama(prompt: str) -> str:
+  return _generate_via_openai_compat(
+    prompt,
+    base_url=os.getenv("OLLAMA_BASE_URL", "https://ollama.com"),
+    api_key=os.getenv("OLLAMA_API_KEY"),
+    model=os.getenv("OLLAMA_MODEL", "qwen3.5:397b"),
+    temperature=float(os.getenv("OLLAMA_TEMPERATURE", "0.7")),
+    timeout=float(os.getenv("OLLAMA_TIMEOUT", "300.0")),
+    max_retries=int(os.getenv("OLLAMA_MAX_RETRIES", "3")),
+    provider_label="Ollama",
+  )
 
 
 def _generate_via_gemini(prompt: str) -> str:

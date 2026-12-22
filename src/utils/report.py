@@ -13,7 +13,9 @@ from utils.simaster import Simaster
 
 log = get_logger("report")
 
-REPORT_DIR = Path(os.getenv("REPORT_DIR", "reports"))
+
+def _get_report_dir() -> Path:
+  return Path(os.getenv("REPORT_DIR", "reports"))
 
 
 def _collect_attendance_data(main_program: dict[str, RPPData], assisted_program: dict[str, list[AssistedProgram]]):
@@ -188,6 +190,13 @@ def generate_pdf(records: list[dict], narrative: str | None, out_path: Path, tit
     WeasyHTML(string=html).write_pdf(str(out_path))
     log.info("PDF report written to %s", out_path)
     return True
+  except (ImportError, OSError) as e:
+    log.warning("PDF generation skipped (WeasyPrint/GTK libraries unavailable): %s", e)
+    print_log(
+      "PDF export skipped (WeasyPrint or system GTK/Pango libraries not installed). HTML & ICS were still saved.",
+      "WARN",
+    )
+    return False
   except Exception as e:
     log.error("Failed to write PDF: %s", e, exc_info=True)
     return False
@@ -215,7 +224,7 @@ def generate_reports(kkn: KKN, output_dir: Path | None = None, title_prefix: str
   records = _collect_attendance_data(kkn.main_program, kkn.assisted_program)
   log.info("Collected %d attendance records", len(records))
 
-  out_dir = output_dir or REPORT_DIR
+  out_dir = output_dir or _get_report_dir()
   timestamp = datetime.now().strftime("%Y%m%d_%H%M")
   prefix = f"{title_prefix}-" if title_prefix else ""
   ics_path = out_dir / f"{prefix}kkn-attendance-{timestamp}.ics"

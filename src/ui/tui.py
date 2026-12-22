@@ -1,5 +1,6 @@
 import random
 import re
+import sys
 from typing import Literal
 
 from prompt_toolkit import PromptSession
@@ -7,6 +8,17 @@ from rich.console import Console
 from rich.panel import Panel
 
 console = Console()
+
+
+def clear_previous_line() -> None:
+  """Clear the previous terminal line safely across Windows/WSL/Unix."""
+  if sys.stdout.isatty():
+    try:
+      sys.stdout.write("\033[A\033[K")
+      sys.stdout.flush()
+    except Exception:
+      pass
+
 try:
   prompt_session = PromptSession()
 except Exception:

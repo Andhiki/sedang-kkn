@@ -22,28 +22,59 @@ SSO_LOGIN_URL = f"{SSO_BASE_URL}/cas/login"
 SIGNIN_URL = f"{BASE_URL}/ugmfw/signin_simaster/signin_proses"
 CAPTCHA_VERIFY_URL = f"{BASE_URL}/ugmfw/signin_simaster/captchasound_verification"
 CAPTCHA_IMAGE_URL = f"{BASE_URL}/ugmfw/signin_simaster/captcha_sound/"
-CACHE_DIR = Path(os.getenv("CACHE_DIR", ".cache"))
-CACHE_THRESHOLD = int(os.getenv("CACHE_THRESHOLD", str(500)))
-
-SSO_TIMEOUT = float(os.getenv("SSO_TIMEOUT", "30"))
-SSO_MAX_RETRIES = int(os.getenv("SSO_MAX_RETRIES", "3"))
-SSO_RETRY_BACKOFF = float(os.getenv("SSO_RETRY_BACKOFF", "2.0"))
-
-SSO_USER_AGENT = (
-  "Mozilla/5.0 (Linux; Android 12; sdk_gphone64_x86_64 Build/SE1A.220826.008; wv) "
-  "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/91.0.4472.114 Mobile Safari/537.36"
-)
-
 MAX_CAPTCHA_ATTEMPTS = 5
 
 TRANSIENT_EXCEPTIONS = (httpx.ConnectTimeout, httpx.ConnectError, httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout)
 
+_ocr_instance = None
+
+
+def _get_cache_dir() -> Path:
+  return Path(os.getenv("CACHE_DIR", ".cache"))
+
+
+def _get_cache_threshold() -> int:
+  try:
+    return int(os.getenv("CACHE_THRESHOLD", "500"))
+  except ValueError:
+    return 500
+
+
+def _get_simaster_timeout() -> float:
+  try:
+    return float(os.getenv("SIMASTER_TIMEOUT", "15.0"))
+  except ValueError:
+    return 15.0
+
+
+def _get_sso_config() -> tuple[float, int, float]:
+  try:
+    timeout = float(os.getenv("SSO_TIMEOUT", "30"))
+  except ValueError:
+    timeout = 30.0
+  try:
+    retries = int(os.getenv("SSO_MAX_RETRIES", "3"))
+  except ValueError:
+    retries = 3
+  try:
+    backoff = float(os.getenv("SSO_RETRY_BACKOFF", "2.0"))
+  except ValueError:
+    backoff = 2.0
+  return timeout, retries, backoff
+
+
+def _get_ocr():
+  global _ocr_instance
+  if _ocr_instance is None:
+    import ddddocr
+
+    _ocr_instance = ddddocr.DdddOcr(show_ad=False)
+  return _ocr_instance
+
 
 def _solve_captcha(image_bytes: bytes) -> str | None:
   try:
-    import ddddocr
-
-    ocr = ddddocr.DdddOcr(show_ad=False)
+    ocr = _get_ocr()
     result = ocr.classification(image_bytes)
     if result:
       log.info("Captcha solved: %s", result)
@@ -58,9 +89,12 @@ class Simaster:
     self.username = username
     self.password = password
     self.last_login_transient = False
+    self._sso_was_transient = False
+    cache_dir = _get_cache_dir()
+    cache_threshold = _get_cache_threshold()
     try:
-      CACHE_DIR.mkdir(parents=True, exist_ok=True)
-      self.cache: FileSystemCache = FileSystemCache(str(CACHE_DIR), threshold=CACHE_THRESHOLD)
+      cache_dir.mkdir(parents=True, exist_ok=True)
+      self.cache: FileSystemCache = FileSystemCache(str(cache_dir), threshold=cache_threshold)
     except OSError:
       from cachelib import SimpleCache
 
@@ -73,18 +107,18 @@ class Simaster:
     if not (cookies := self.cache.get(key)):
       return None
 
-    client = httpx.AsyncClient(cookies=cookies, timeout=5.0)
+    client = httpx.AsyncClient(cookies=cookies, timeout=_get_simaster_timeout())
 
     try:
       resp = await client.get(HOME_URL, follow_redirects=True)
       if resp.status_code == 200:
-        print("Cached session is valid.")
+        log.debug("Cached session is valid for %s", self.username)
         return client
       else:
-        print("Cached session is invalid or expired.")
+        log.debug("Cached session expired for %s (status %d)", self.username, resp.status_code)
         await client.aclose()
     except httpx.RequestError as e:
-      print(f"Failed to validate cached session: {e}")
+      log.debug("Failed to validate cached session for %s: %s", self.username, e)
       await client.aclose()
 
     return None
@@ -141,7 +175,8 @@ class Simaster:
     return False
 
   async def _sso_login_attempt(self, verbose: bool = False) -> httpx.AsyncClient | None:
-    client = httpx.AsyncClient(timeout=SSO_TIMEOUT)
+    sso_timeout, _, _ = _get_sso_config()
+    client = httpx.AsyncClient(timeout=sso_timeout)
 
     try:
       if verbose:
@@ -242,7 +277,7 @@ class Simaster:
         console.print(f"[green]SSO fallback login successful for {self.username}[/]")
 
       log.info("SSO fallback login successful for %s", self.username)
-      client.timeout = httpx.Timeout(5.0)
+      client.timeout = httpx.Timeout(_get_simaster_timeout())
       self.cache.set(
         self._get_cache_key(self.username, self.password),
         dict(client.cookies),
@@ -262,28 +297,29 @@ class Simaster:
 
   async def _sso_login(self, verbose: bool = False) -> httpx.AsyncClient | None:
     self._sso_was_transient = False
+    _, sso_max_retries, sso_retry_backoff = _get_sso_config()
     last_exc: Exception | None = None
-    for attempt in range(1, SSO_MAX_RETRIES + 1):
+    for attempt in range(1, sso_max_retries + 1):
       try:
         result = await self._sso_login_attempt(verbose=verbose)
         if result is not None:
           if attempt > 1:
-            log.info("SSO fallback succeeded on attempt %d/%d for %s", attempt, SSO_MAX_RETRIES, self.username)
+            log.info("SSO fallback succeeded on attempt %d/%d for %s", attempt, sso_max_retries, self.username)
           return result
         return None
       except TRANSIENT_EXCEPTIONS as e:
         last_exc = e
-        if attempt < SSO_MAX_RETRIES:
-          delay = SSO_RETRY_BACKOFF ** attempt
+        if attempt < sso_max_retries:
+          delay = sso_retry_backoff ** attempt
           log.warning(
             "SSO fallback attempt %d/%d transient error for %s: %s — retrying in %.1fs",
-            attempt, SSO_MAX_RETRIES, self.username, e, delay,
+            attempt, sso_max_retries, self.username, e, delay,
           )
           await asyncio.sleep(delay)
         else:
           log.error(
             "SSO fallback failed after %d attempts for %s (last error: %s)",
-            SSO_MAX_RETRIES, self.username, e,
+            sso_max_retries, self.username, e,
           )
     self._sso_was_transient = True
     return None
@@ -303,7 +339,7 @@ class Simaster:
     if reuse_session and (client := await self._check_cache(key)):
       return client
 
-    client = httpx.AsyncClient(timeout=5.0)
+    client = httpx.AsyncClient(timeout=_get_simaster_timeout())
     login_data = {"aId": "", "username": self.username, "password": self.password}
 
     try:

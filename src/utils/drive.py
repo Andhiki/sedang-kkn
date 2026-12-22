@@ -6,9 +6,16 @@ from utils.logger import get_logger
 
 log = get_logger("drive")
 
+_cached_service = None
+_folder_cache: dict[tuple[str, str], str] = {}
+
 
 def _get_drive_service():
-  """Build an authorized Drive service from the service-account JSON secret."""
+  """Build (and cache) an authorized Drive service from the service-account JSON secret."""
+  global _cached_service
+  if _cached_service is not None:
+    return _cached_service
+
   from google.oauth2 import service_account
   from googleapiclient.discovery import build
 
@@ -19,14 +26,16 @@ def _get_drive_service():
   info = json.loads(raw)
   scopes = ["https://www.googleapis.com/auth/drive.file"]
   creds = service_account.Credentials.from_service_account_info(info, scopes=scopes)
-  return build("drive", "v3", credentials=creds, cache_discovery=False)
+  _cached_service = build("drive", "v3", credentials=creds, cache_discovery=False)
+  return _cached_service
 
 
 def _list_folders(service, parent_id: str, name: str) -> str | None:
   """Find a folder by name under parent_id. Returns folder ID or None."""
+  escaped = name.replace("'", "\\'")
   query = (
     f"'{parent_id}' in parents and "
-    f"name = '{name}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+    f"name = '{escaped}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
   )
   resp = service.files().list(q=query, fields="files(id, name)", pageSize=1).execute()
   files = resp.get("files", [])
@@ -41,30 +50,30 @@ def _create_folder(service, parent_id: str, name: str) -> str:
 
 
 def _ensure_folder_path(service, root_id: str, parts: list[str]) -> str:
-  """Walk/create a nested folder path under root_id. Returns the final folder ID."""
+  """Walk/create a nested folder path under root_id, caching folder IDs across calls."""
   current = root_id
-  for part in parts:
-    fid = _list_folders(service, current, part)
+  for idx, part in enumerate(parts):
+    cache_key = (current, part)
+    fid = _folder_cache.get(cache_key)
     if not fid:
-      fid = _create_folder(service, current, part)
-      log.info("Created Drive folder: %s", "/".join(parts[: parts.index(part) + 1]))
+      fid = _list_folders(service, current, part)
+      if not fid:
+        fid = _create_folder(service, current, part)
+        log.info("Created Drive folder: %s", "/".join(parts[: idx + 1]))
+      _folder_cache[cache_key] = fid
     current = fid
   return current
 
 
 def _file_exists(service, folder_id: str, name: str) -> bool:
-  query = f"'{folder_id}' in parents and name = '{name}' and trashed = false"
+  escaped = name.replace("'", "\\'")
+  query = f"'{folder_id}' in parents and name = '{escaped}' and trashed = false"
   resp = service.files().list(q=query, fields="files(id)", pageSize=1).execute()
   return bool(resp.get("files", []))
 
 
 def upload_file(local_path: Path, drive_parts: list[str], root_folder_id: str | None = None) -> str | None:
-  """
-  Upload a single file to Drive under root_folder_id/drive_parts[-1 dir]/filename.
-  drive_parts: list of folder names to nest, e.g. ["alice", "2026-06-20"].
-  The filename is taken from local_path.name.
-  Returns the Drive file ID, or None on failure / skip.
-  """
+  """Upload a single file to Drive under root_folder_id/drive_parts/filename."""
   root_id = root_folder_id or os.getenv("GDRIVE_FOLDER_ID")
   if not root_id:
     log.warning("GDRIVE_FOLDER_ID not set — skipping Drive upload for %s", local_path.name)

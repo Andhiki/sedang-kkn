@@ -6,7 +6,9 @@ from utils.logger import get_logger
 
 log = get_logger("credentials")
 
-CREDENTIALS_FILE = Path(os.getenv("CREDENTIALS_FILE", "credentials.json"))
+
+def get_credentials_file() -> Path:
+  return Path(os.getenv("CREDENTIALS_FILE", "credentials.json"))
 
 
 def load_credentials() -> dict[str, str]:
@@ -28,17 +30,18 @@ def load_credentials() -> dict[str, str]:
       log.error("SIMASTER_CREDENTIALS is not valid JSON: %s", e)
       return {}
 
-  if CREDENTIALS_FILE.exists():
+  creds_file = get_credentials_file()
+  if creds_file.exists():
     try:
-      with open(CREDENTIALS_FILE, encoding="utf-8") as f:
+      with open(creds_file, encoding="utf-8") as f:
         creds = json.load(f)
       if not isinstance(creds, dict):
-        log.error("credentials.json must be a JSON object {username: password}")
+        log.error("%s must be a JSON object {username: password}", creds_file)
         return {}
       return creds
     except (json.JSONDecodeError, OSError) as e:
-      log.error("Failed to read credentials.json: %s", e)
+      log.error("Failed to read %s: %s", creds_file, e)
       return {}
 
-  log.error("No credentials found — set SIMASTER_CREDENTIALS env or create credentials.json")
+  log.error("No credentials found — set SIMASTER_CREDENTIALS env or create %s", creds_file)
   return {}

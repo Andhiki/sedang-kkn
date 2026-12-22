@@ -1,317 +1,328 @@
-# KKN Attendance Automation
+# KKN Automation (SIMASTER CLI)
 
-A simple program that manage your KKN-PPM UGM administrative works, which includes:
+A CLI & TUI tool to take the pain out of KKN-PPM UGM admin on SIMASTER:
 
-- Entering logbook entries and sub-entries
-- Post attendance for logbook entries
-- Daily attendance using the new VNEXT Checkpoint API
+- **Interactive TUI** — view your programs & recorded hours, add/edit logbook entries & sub-entries, pick group members (*anggota*), and post logbook attendance.
+- **Daily check-in (`-s`)** — submit VNEXT checkpoint attendance for yourself or your whole unit (supports multiple desa/locations via `locations.yaml`).
+- **Proker presensi (`--proker_presensi`)** — batch-post attendance for unattended logbook sub-entries across your group.
+- **Reports (`-r` / `--group_report`)** — export HTML, ICS calendar, and PDF reports (plus optional AI narrative and Google Drive upload).
 
 ![app](./assets/app.jpeg)
 
+## Table of Contents
+
+- [TL;DR](#tldr)
+- [Prerequisites](#prerequisites)
+- [Which setup do you need?](#which-setup-do-you-need)
+- [Quick Start](#quick-start)
+  - [Windows (PowerShell)](#windows-powershell)
+  - [WSL, Linux, and macOS](#wsl-linux-and-macos)
+  - [Setup wizard (`--setup` / `--doctor`)](#2-run-the-setup-wizard)
+  - [Running the app & CLI flags](#3-run-the-app)
+- [Configuration Details](#configuration-details)
+  - [Multi-location check-in (`locations.yaml`)](#multi-location-check-in-locationsyaml)
+  - [Group credentials (`credentials.json`)](#group-credentials-credentialsjson-or-simaster_credentials)
+  - [Getting Client ID, Client Secret, and QR Value](#getting-client-id-client-secret-and-qr-value)
+  - [Using AI providers (optional)](#using-ai-providers-optional)
+- [Automating Daily Runs](#automating-daily-runs)
+- [Troubleshooting](#troubleshooting)
+- [Limitations](#limitations)
+
 ---
 
-## Motivation
+## TL;DR
 
-This program exist for a couple of reasons:
+1. **Clone & install**
+   ```bash
+   git clone https://github.com/davinjason09/kkn-automation
+   cd kkn-automation
+   uv sync   # or: python -m venv .venv && pip install -r requirements.txt
+   ```
+2. **Grab your config / env**
+   - Run `uv run python src/main.py --setup` *(or copy `.env.example` to `.env`)* and enter your `SIMASTER_USERNAME` & `SIMASTER_PASSWORD`.
+   - If you want **daily check-in (`-s` / `-c`)**, ask the repo owner/maintainer for `SIMASTER_CLIENT_ID` & `SIMASTER_CLIENT_SECRET` (and get your site's `QR_CODE_VALUE` + coordinates, or set up `locations.yaml`).
+3. **Verify your setup**
+   ```bash
+   uv run python src/main.py --doctor
+   ```
+4. **Run it**
+   ```bash
+   # Interactive menu (logbooks, hours, attendance, reports)
+   uv run python src/main.py
 
-1. SIMASTER web UI is ass and the UX is even worse
-2. The API handling is as consistent as my will to live (which is never /s)
-3. I mean who doesn't like automation when the system is bad and time-consuming
-4. I have free will
+   # Or dry-run daily check-in safely without posting
+   uv run python src/main.py -s --headless --dry_run
+   ```
 
 ---
 
-## Getting Started
+## Prerequisites
 
-There are currently only one way to run this, for planned feature see [TODO](#todo)
+- **Python 3.12+** (Windows, WSL, Linux, or macOS)
+- **Git**
+- **[`uv`](https://docs.astral.sh/uv/)** *(recommended)* or standard `pip` + `venv`
+- **Active UGM SIMASTER account** (`SIMASTER_USERNAME` & `SIMASTER_PASSWORD`)
+- *(Optional, for PDF export on Windows)* GTK/Pango runtime libraries for WeasyPrint — if skipped, HTML and ICS reports still generate normally
 
-1. Clone the repository
+---
 
-```sh
+## Which setup do you need?
+
+You don't have to configure everything upfront. Pick the level you actually use:
+
+| Goal | What you need |
+|---|---|
+| **Just manage logbooks (TUI)** | `SIMASTER_USERNAME` + `SIMASTER_PASSWORD` |
+| **Daily check-in (`-s` / `-c`)** | Above + `SIMASTER_CLIENT_ID`, `SIMASTER_CLIENT_SECRET`, and either `locations.yaml` or `QR_CODE_VALUE` + coordinates |
+| **Group reports / batch proker presensi** | Above + `credentials.json` (or `SIMASTER_CREDENTIALS`) |
+| **AI drafting & narrative (optional)** | `GEMINI_API_KEY`, `OPENAI_*` (any OpenAI-compatible API), or `OLLAMA_*` |
+| **Google Drive upload (optional)** | `GDRIVE_SERVICE_ACCOUNT_JSON` + `GDRIVE_FOLDER_ID` |
+
+> **Security note:** Never commit `.env`, `credentials.json`, or `locations.yaml`. They are already in `.gitignore`—only commit `.example` templates.
+
+---
+
+## Quick Start
+
+### 1. Clone & install dependencies
+
+Make sure you have the [Prerequisites](#prerequisites) installed first.
+
+#### Windows (PowerShell)
+
+```powershell
 git clone https://github.com/davinjason09/kkn-automation
 cd kkn-automation
+
+# Option A: using uv (recommended)
+uv sync
+
+# Option B: using standard venv + pip
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
 ```
 
-2. Setup the Python environment
+> **Windows tip:** Use **Windows Terminal** (or modern PowerShell) for clean colors and Unicode symbols. If you want PDF export on Windows, WeasyPrint needs GTK/Pango runtime libraries; without them, HTML and ICS reports still generate fine and PDF export is safely skipped.
 
-- If you're using `pip`:
-  - Set up a Virtual environment
+#### WSL, Linux, and macOS
 
-    ```sh
-    python -m venv .venv
-    source .venv/bin/activate
-    ```
+> **WSL tip:** Clone the repo inside your Linux home folder (`~/kkn-automation`), **not** `/mnt/c/...`. Running Python virtualenvs on `/mnt/c` is noticeably slower.
 
-  - Install the dependencies
+```bash
+git clone https://github.com/davinjason09/kkn-automation
+cd kkn-automation
 
-    ```sh
-    pip install -r requirements.txt
-    ```
+# Option A: using uv (recommended)
+uv sync
 
-- If you're using [`uv`](https://github.com/astral-sh/uv/)
-
-  ```sh
-  uv sync
-  ```
-
-3. Create the Environment File \
-   Create a file named `.env` in the project's root directory.
-
-4. Configure your settings \
-   Copy the template below into your `.env` or see [example](./.env.example).
-
-```sh
-# SIMASTER credentials (Required)
-SIMASTER_USERNAME=username
-SIMASTER_PASSWORD=password
-
-# SIMASTER VNEXT OAuth client credentials (Required)
-SIMASTER_CLIENT_ID=your_client_id
-SIMASTER_CLIENT_SECRET=your_client_secret
-SIMASTER_REDIRECT_URI=id.ac.ugm.student.vnext.simaster://oauth2
-
-# AI provider (optional — used for logbook/report drafting)
-AI_PROVIDER=ollama
-OLLAMA_API_KEY=your_ollama_key
-OLLAMA_MODEL=deepseek-v4-flash
-
-# Single-location fallback (only used when locations.yaml is absent)
-QR_CODE_VALUE=the_qr_value
-KKN_LOCATION_LATITUDE=-7.9547226
-KKN_LOCATION_LONGITUDE=110.2788225
-KKN_LOCATION_RADIUS_METERS=50
-
-# Comma-separated usernames (only used as fallback when locations.yaml is absent)
-USERNAMES=a,b,c,d
-
-# Gemini API Key (Optional)
-GEMINI_API_KEY=
+# Option B: using standard venv + pip
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-For groups spread across multiple desa, use `locations.yaml` instead of the
-single-location env vars above. See [Multi-location check-in](#multi-location-check-in).
+---
 
-5. Run `main.py`
+### 2. Run the setup wizard
 
-```text
-usage: main.py [-s] [-c] [-h]
+Instead of editing `.env` blind, run the built-in setup wizard:
 
-options:
-  -s, --submit  (bool, default=False) Submit your attendance
-  -c, --check   (bool, default=False) Check whether if you have logged in or not
-  -h, --help    show this help message and exit
+```bash
+# With uv
+uv run python src/main.py --setup
 
+# Or with activated .venv
+python src/main.py --setup
 ```
 
-## Limitations
+It asks only for the mode you want (`tui`, `single`, or `multi`), writes `.env` (and optional `locations.yaml` / `credentials.json`), and runs a quick health check.
 
-- It can only add logbook entries and sub-entries, if you wish to edit them, you have to edit them through the web.
-- Group reports require each user's SIMASTER password (logbook data is per-session, not token-proxyable like check-in).
-- No image/photo upload support (SIMASTER's photo endpoint not yet reverse-engineered).
+You can re-run the health check anytime without changing files:
 
-## Daily Unattended Runs
+```bash
+python src/main.py --doctor
+```
 
-The tool supports a **headless mode** (`--headless`) that skips all interactive
-prompts and reads behavior from environment variables. This makes it safe to
-schedule via GitHub Actions, `launchd`, or `cron`.
+Prefer manual setup? Copy the example files instead:
+
+- `.env.example` -> `.env`
+- `locations.example.yaml` -> `locations.yaml` *(optional, for multi-site groups)*
+- `credentials.json.example` -> `credentials.json` *(optional, for group reports / `--proker_presensi`)*
+
+---
+
+### 3. Run the app
+
+Launch the interactive TUI:
+
+```bash
+python src/main.py
+```
+
+Or run headless CLI commands:
+
+```bash
+# Dry run first (safe — validates login + locations without posting check-in)
+python src/main.py -s --headless --dry_run
+
+# Daily check-in + verify active session
+python src/main.py -s --headless --verify
+
+# Check who has checked in today
+python src/main.py -c
+
+# Generate your own report (HTML + ICS + PDF)
+python src/main.py -r --headless
+
+# Group proker presensi + group summary report
+python src/main.py --proker_presensi --group_report --headless
+```
 
 ### CLI flags
 
 ```text
-usage: main.py [-s] [-c] [-r] [--headless] [--dry_run] [--verify] [--group_report]
-
 options:
-  -s, --submit        Submit attendance for everyone in USERNAMES
-  -c, --check         Check active session status for everyone in USERNAMES
-  -r, --report        Generate attendance report (ICS + HTML + PDF) for the operator
-      --headless      Run without interactive prompts (reads env vars)
-      --dry_run       Validate everything but skip the final check-in POST
-      --verify        After submit, verify each user's active session
-      --group_report  Generate per-user reports for all SIMASTER_CREDENTIALS + group summary
-  -h, --help          show this help message and exit
+  -s, --submit          Submit daily checkpoint attendance
+  -c, --check           Check active session status for configured users
+  -r, --report          Generate attendance report (ICS + HTML + PDF)
+      --headless        Non-interactive mode (reads config from env/.env)
+      --dry_run         Validate login and locations without sending check-in POST
+      --verify          After --submit, verify each user's active session
+      --group_report    Generate per-user + group summary reports (uses SIMASTER_CREDENTIALS / credentials.json)
+      --proker_presensi Post logbook attendance for unattended sub-entries (uses SIMASTER_CREDENTIALS / credentials.json)
+      --setup           Interactive wizard to create .env and starter config files
+      --doctor          Check OS, dependencies, and config readiness
+  -h, --help            Show help and exit
 ```
 
-You can combine flags, e.g. `python src/main.py -s --headless --report --verify --group_report`
-to submit attendance, verify it, and generate both operator + group reports in one headless run.
+---
 
-### Multi-location check-in
+## Configuration Details
 
-If your group is spread across multiple desa/sub-units, create a `locations.yaml`
-file (see [`locations.example.yaml`](./locations.example.yaml)):
+### Multi-location check-in (`locations.yaml`)
+
+If your KKN group is split across multiple sub-units/desa, copy [`locations.example.yaml`](./locations.example.yaml) to `locations.yaml`:
 
 ```yaml
 locations:
   desa_a:
     qr_value: 11111
-    latitude: -7.93
-    longitude: 110.27
+    latitude: -7.930000
+    longitude: 110.270000
     radius: 50
   desa_b:
     qr_value: 22222
-    latitude: -7.95
-    longitude: 110.30
+    latitude: -7.950000
+    longitude: 110.300000
     radius: 50
 
 user_locations:
-  alice: desa_a
-  bob: desa_b
-  charlie: desa_a
+  alice.ugm: desa_a
+  bob.ugm: desa_b
 
 default_location: desa_a
 ```
 
-Each user is checked into their assigned location. Users not in `user_locations`
-fall back to `default_location`. If no `locations.yaml` exists, the tool uses the
-single `QR_CODE_VALUE` + `KKN_LOCATION_*` env vars for everyone.
+- When `locations.yaml` exists, `user_locations` decides who gets checked in and where.
+- Anyone missing from `user_locations` uses `default_location` (if set), or is marked failed if no default exists—never silently checked into the wrong site.
+- If `locations.yaml` is absent, the tool falls back to `QR_CODE_VALUE`, `KKN_LOCATION_*`, and `USERNAMES` in `.env`.
 
-**CI behavior:** GitHub Actions now requires `LOCATIONS_YAML` (repository variable).
-The single-location env vars are no longer passed to the workflows; if a user is
-missing from `LOCATIONS_YAML` and there is no `default_location`, that user is
-**failed, not silently checked in elsewhere**.
+### Group credentials (`credentials.json` or `SIMASTER_CREDENTIALS`)
 
-### Testing & safeguards
+Daily checkpoint attendance (`-s`) only needs **one** operator account (`SIMASTER_USERNAME` + `SIMASTER_PASSWORD`) because the checkpoint API accepts other usernames with a valid token.
 
-- **`--dry_run`** — logs in, checks idempotency, resolves each user's location,
-  prints "would check in X@Y" but does **not** POST. Safe for validating secrets.
-- **Per-user summary** — at the end of each run, a table shows
-  `✓ alice@desa_a  ✗ bob@desa_b (3 retries)  – charlie (skipped: already present)`.
-- **`reports/result.json`** — machine-readable per-user result:
-  `{username, location, status, attempts, verified, checked_in_at}`.
-- **Soft-failure detection** — SIMASTER sometimes redirects an unknown username
-  or bad QR code to a "Page Not Found" page while returning HTTP 200. The tool
-  inspects the final URL/body and reports that user as failed instead of
-  incorrectly counting them as checked in.
-- **`--verify`** — after `--submit`, re-checks each user's active session to
-  confirm the check-in actually registered.
-- **Bounded retries** — `MAX_RETRIES` (default 3) with exponential backoff
-  (`RETRY_BACKOFF`, default 2.0s). No more infinite loops.
+Logbook actions (`--proker_presensi`, `--group_report`, TUI menu `9`), however, are per-session on SIMASTER—so each member needs their own password in:
 
-### Option A: GitHub Actions (recommended — laptop can stay off)
+- **Local:** `credentials.json` (see [`credentials.json.example`](./credentials.json.example))
+- **CI / GitHub Actions:** `SIMASTER_CREDENTIALS` secret as JSON: `{"alice":"pass1","bob":"pass2"}`
 
-A workflow is included at `.github/workflows/daily-attendance.yml`. It runs at
-**10:00 WIB (03:00 UTC)** daily, submits attendance for everyone in `USERNAMES`,
-verifies, generates per-user + group reports, uploads to Google Drive (if
-configured), and uploads everything as artifacts (7-day retention). If the run
-fails, GitHub emails you automatically.
+Users with empty passwords (`""`) are automatically skipped.
 
-To use it on your fork:
+### Getting Client ID, Client Secret, and QR Value
 
-1. Fork this repo to your GitHub account.
-2. In the fork, go to **Settings → Secrets and variables → Actions** and add:
-    - `LOCATIONS_YAML` — add as a **repository variable** (not secret) with the full
-      `locations.yaml` content (see [`locations.example.yaml`](./locations.example.yaml)).
-    - `SIMASTER_USERNAME`, `SIMASTER_PASSWORD` (operator creds for the check-in token)
-    - `SIMASTER_CLIENT_ID`, `SIMASTER_CLIENT_SECRET`, `SIMASTER_REDIRECT_URI`
-    - `SIMASTER_CREDENTIALS` — JSON `{"alice":"pass1","bob":"pass2"}` (for group reports / proker presensi)
-    - `OLLAMA_API_KEY`
-    - `GEMINI_API_KEY` — only if using `AI_PROVIDER=gemini`
-    - `GDRIVE_SERVICE_ACCOUNT_JSON` — full service-account JSON (for Drive upload)
-    - `GDRIVE_FOLDER_ID` — shared Drive folder ID
-3. Enable Actions in the fork's **Actions** tab.
-4. The schedule fires daily. You can also trigger it manually via
-    **Run workflow** in the Actions tab.
+- `SIMASTER_CLIENT_ID` & `SIMASTER_CLIENT_SECRET` are the OAuth2 client credentials for the SIMASTER VNEXT mobile app (only required for `-s` / `-c`). Ask the repo owner/maintainer—or a teammate who already has it set up—for these values, and keep them in your local `.env` or GitHub Secrets (never commit them). If you only use the TUI logbook, `--proker_presensi`, or reports, you can leave them blank.
+- `QR_CODE_VALUE` is the numeric checkpoint ID from your KKN site's QR code.
 
-Your laptop does **not** need to be on — GitHub runs it in the cloud.
+### Using AI providers (optional)
 
-### Option B: launchd on macOS (laptop must be on or allowed to wake)
+AI is only used if you want help drafting logbook descriptions/results (TUI option 4) or adding a summary narrative to reports (`-r`). If you skip it, everything else works normally.
 
-A template plist is at `docs/launchd/kkn-attendance.plist`.
+You can use **any OpenAI-compatible API**, **Google Gemini**, or **Ollama**:
 
-1. Edit the paths in the plist (replace `YOUR_USERNAME` and the project path).
-2. Copy to `~/Library/LaunchAgents/com.vityasyyy.kkn-attendance.plist`.
-3. Load: `launchctl load ~/Library/LaunchAgents/com.vityasyyy.kkn-attendance.plist`.
+| Provider | `.env` settings |
+|---|---|
+| **Google Gemini** | `AI_PROVIDER=gemini`, `GEMINI_API_KEY=...`, `GEMINI_MODEL=gemini-3-flash-preview` |
+| **OpenAI** | `AI_PROVIDER=openai`, `OPENAI_BASE_URL=https://api.openai.com/v1`, `OPENAI_API_KEY=...`, `OPENAI_MODEL=gpt-4o-mini` |
+| **Groq** | `AI_PROVIDER=openai`, `OPENAI_BASE_URL=https://api.groq.com/openai/v1`, `OPENAI_API_KEY=...`, `OPENAI_MODEL=llama-3.3-70b-versatile` |
+| **OpenRouter** | `AI_PROVIDER=openai`, `OPENAI_BASE_URL=https://openrouter.ai/api/v1`, `OPENAI_API_KEY=...`, `OPENAI_MODEL=openai/gpt-4o-mini` |
+| **DeepSeek** | `AI_PROVIDER=openai`, `OPENAI_BASE_URL=https://api.deepseek.com/v1`, `OPENAI_API_KEY=...`, `OPENAI_MODEL=deepseek-chat` |
+| **LM Studio / Local** | `AI_PROVIDER=openai`, `OPENAI_BASE_URL=http://localhost:1234/v1`, `OPENAI_MODEL=your-local-model` |
+| **Ollama (Local / Cloud)** | `AI_PROVIDER=ollama`, `OLLAMA_BASE_URL=http://localhost:11434`, `OLLAMA_MODEL=qwen3.5:397b` |
 
-`launchd` with `StartCalendarInterval` catches up missed runs on wake — if the
-laptop was asleep at 10:00, the job runs shortly after you wake it.
-
-### Option C: cron
-
-```cron
-0 10 * * * cd /path/to/kkn-automation && .venv/bin/python src/main.py -s --headless --report >> logs/cron.log 2>&1
-```
-
-### Env vars for headless behavior
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `LOCATIONS_FILE` | `locations.yaml` | Path to multi-location config |
-| `LOCATIONS` | — | Inline JSON alternative to `locations.yaml` |
-| `IDEMPOTENT` | `true` | Skip check-in if user already has an active session |
-| `THROTTLE` | `false` | Random 0–5s delay between usernames |
-| `SHUFFLE` | `true` | Shuffle the check-in order |
-| `MAX_RETRIES` | `3` | Bounded retry attempts on failure |
-| `RETRY_BACKOFF` | `2.0` | Exponential backoff base (seconds) |
-| `AI_PROVIDER` | `gemini` | `ollama` or `gemini` |
-| `OLLAMA_BASE_URL` | — | Ollama Cloud endpoint (OpenAI-compatible) |
-| `OLLAMA_API_KEY` | — | Bearer token for Ollama Cloud |
-| `OLLAMA_MODEL` | `qwen2.5` | Model name for drafting + report narrative |
-| `GEMINI_API_KEY` | — | Google Gemini API key (alternative provider) |
-| `SIMASTER_CREDENTIALS` | — | JSON `{"user":"pass"}` for group reports / proker presensi |
-| `CREDENTIALS_FILE` | `credentials.json` | Local JSON fallback for `SIMASTER_CREDENTIALS` |
-| `GDRIVE_SERVICE_ACCOUNT_JSON` | — | Full service-account JSON for Drive upload |
-| `GDRIVE_FOLDER_ID` | — | Shared Drive folder ID for report storage |
-
-See [`.env.example`](./.env.example) for the full list including logging/cache paths.
-
-## Report Generation
-
-The tool generates reports in three formats:
-
-- **ICS** — calendar file of attended sub-entries (import to Google Calendar / Apple Calendar)
-- **HTML** — styled summary table with attendance counts + AI narrative
-- **PDF** — printable version of the HTML report
-
-When `AI_PROVIDER` is configured, an AI-generated Indonesian narrative summary
-is embedded in the HTML/PDF. Works with Ollama Cloud or Gemini.
-
-### Operator report (`--report`)
-
-Generates a report for the operator's account (whoever's `SIMASTER_USERNAME` is
-set). Uses the check-in token — no extra passwords needed. Written to `reports/`.
-
-### Group report (`--group_report`)
-
-Generates **per-user reports for the entire group**. Requires `SIMASTER_CREDENTIALS`
-(JSON secret mapping each username to their SIMASTER password). For each user:
-
-1. Logs in with their credentials
-2. Fetches their main programs (proker) + assisted programs (bantu)
-3. Generates ICS + HTML + PDF under `reports/{username}/{date}/`
-4. Uploads to Google Drive under `{folder_id}/{username}/{date}/` (if configured)
-
-A **group summary PDF** is also generated at `reports/group-summary/{date}-group-summary.pdf`
-with a table showing each user's total/attended/missed counts.
-
-If one user's login fails, the run continues with the others — their status is
-recorded in `reports/group-result.json` as `login_failed`. The run exits 1 if
-any user failed, 0 only if all succeeded.
-
-### Report content — what to insert first
-
-Reports are **read-only** — they reflect existing SIMASTER logbook state. They do
-not create content. Before reports are useful, ensure:
-
-1. **Logbook entries exist** in SIMASTER (created via TUI options 3/4, or manually via web)
-2. **Sub-entries exist** with title/date/duration (TUI option 4 can AI-draft the
-   description/result text via Ollama at creation time)
-3. **Attendance status** comes from the daily check-in (`-s`)
-
-The daily run does two independent things:
-- **Check-in** (`-s`) → marks today's attendance (token-proxy, no per-user passwords)
-- **Report** (`--report` / `--group_report`) → reads logbook + generates PDF (per-user passwords needed for group)
-
-## TODO
-
-- [x] Automation (GitHub Actions + headless mode)
-- [x] Use [rich](https://github.com/textualize/rich) for a nicer UI
-- [x] More features related to KKN
-  - [x] Program caching to minimize request to SIMASTER
-  - [x] Add entry to logbook
-  - [x] ~Automate~ Handle attendance of those entry
-  - [x] Report generation (HTML, PDF, ICS)
-  - [x] Multi-location check-in (locations.yaml)
-  - [x] Group reports with Google Drive upload
-  - [x] Dry-run, verify, per-user summary, result.json
-  - [ ] ~Handle case when we want to backdate (set the date to the current date, post attendance, then revert the date back)~
+To turn AI off explicitly, set `AI_PROVIDER=none`.
 
 ---
+
+## Automating Daily Runs
+
+### Option A: GitHub Actions (cloud — laptop stays off)
+
+Workflows are already included in `.github/workflows/`:
+
+- [`daily-attendance.yml`](./.github/workflows/daily-attendance.yml) — runs at **08:00 WIB** and **20:00 WIB** daily (`-s --headless --verify`).
+- [`proker-presensi.yml`](./.github/workflows/proker-presensi.yml) — runs at **22:00 WIB** and **23:00 WIB** (`time_aware` mode).
+- [`proker-presensi-today.yml`](./.github/workflows/proker-presensi-today.yml) — runs at **08:00 WIB** when repo variable `PRESENSI_FILTER_MODE=today`.
+
+To set it up on your fork:
+
+1. Fork this repository (**keep your fork private** if you ever worry about exposing metadata, and never commit secrets).
+2. Go to **Settings -> Secrets and variables -> Actions**:
+   - **Variables:**
+     - `LOCATIONS_YAML` — paste your `locations.yaml` contents
+     - `PRESENSI_FILTER_MODE` — `time_aware` (default) or `today`
+   - **Secrets:**
+     - `SIMASTER_USERNAME`, `SIMASTER_PASSWORD`
+     - `SIMASTER_CLIENT_ID`, `SIMASTER_CLIENT_SECRET`
+     - `SIMASTER_CREDENTIALS` *(needed for `--proker_presensi` / `--group_report`)*
+     - Optional: `GEMINI_API_KEY`, `OLLAMA_API_KEY`, `GDRIVE_SERVICE_ACCOUNT_JSON`, `GDRIVE_FOLDER_ID`
+3. Enable Actions in the **Actions** tab and test with **Run workflow**.
+
+### Option B: Windows Task Scheduler
+
+1. Open **Task Scheduler** -> **Create Basic Task**.
+2. Set your daily trigger (e.g. `08:00`).
+3. Action -> **Start a program**:
+   - **Program/script:** `C:\path\to\kkn-automation\.venv\Scripts\python.exe`
+   - **Add arguments:** `src\main.py -s --headless --verify`
+   - **Start in:** `C:\path\to\kkn-automation`
+
+### Option C: WSL / Linux `cron`
+
+```cron
+0 8 * * * cd ~/kkn-automation && .venv/bin/python src/main.py -s --headless --verify >> logs/cron.log 2>&1
+```
+
+### Option D: macOS `launchd`
+
+See [`docs/launchd/kkn-attendance.plist`](./docs/launchd/kkn-attendance.plist): replace the placeholder paths, copy to `~/Library/LaunchAgents/`, and run `launchctl load ~/Library/LaunchAgents/com.vityasyyy.kkn-attendance.plist`.
+
+---
+
+## Troubleshooting
+
+- **`SIMASTER_CLIENT_ID and SIMASTER_CLIENT_SECRET are not set`**
+  You tried `-s` or `-c` without OAuth credentials in `.env`. Run `python src/main.py --setup` or fill them in `.env`. (TUI logbook features work without them.)
+- **PDF export skipped on Windows / minimal Linux**
+  WeasyPrint requires system GTK/Pango libraries. Your `.html` and `.ics` reports are still saved in `reports/`.
+- **Check-in fails with "Page Not Found" or wrong location**
+  Run `python src/main.py -s --headless --dry_run` to verify which site each username maps to, and double-check `QR_CODE_VALUE` and spelling of usernames.
+- **Need to verify your setup?**
+  Run `python src/main.py --doctor`.
+
+---
+
+## Limitations
+
+- Adding/editing logbook entries and sub-entries works, though multi-source funding still defaults to a single source (edit in SIMASTER web if you use multiple).
+- Photo/image upload is not supported (SIMASTER's upload endpoint isn't implemented here).

@@ -15,9 +15,6 @@ from utils.simaster import BASE_URL, Simaster
 KKN_MAIN_URL = f"{BASE_URL}/kkn/kkn"
 KKN_ATTENDANCE_URL = f"{KKN_MAIN_URL}/logbook_kegiatan_presensi"
 
-KKN_FETCH_RETRIES = int(os.getenv("KKN_FETCH_RETRIES", "3"))
-KKN_FETCH_BACKOFF = float(os.getenv("KKN_FETCH_BACKOFF", "1.5"))
-
 DATA_URL_PATTERN = re.compile(r"'url'\s*:\s*[\"'](https://simaster\.ugm\.ac\.id/kkn/kkn/logbook_program_data/[^\"']+)")
 LOGBOOK_LINK_PATTERN = re.compile(
   r"<a href=['\"]([^'\"]*logbook_program[^'\"]*)['\"][^>]*>.*?Pelaksanaan Program.*?</a>", re.IGNORECASE | re.DOTALL
@@ -67,8 +64,10 @@ class KKN:
       self.assisted_program = await self._get_assisted_program(p_id) or {}
 
   async def _get_kkn_program(self) -> dict[str, RPPData] | None:
+    fetch_retries = int(os.getenv("KKN_FETCH_RETRIES", "3"))
+    fetch_backoff = float(os.getenv("KKN_FETCH_BACKOFF", "1.5"))
     last_exc: Exception | None = None
-    for attempt in range(1, KKN_FETCH_RETRIES + 1):
+    for attempt in range(1, fetch_retries + 1):
       try:
         resp = await self.client.get(KKN_MAIN_URL, follow_redirects=True)
         resp.raise_for_status()
@@ -140,18 +139,18 @@ class KKN:
 
       except httpx.HTTPStatusError as e:
         code = e.response.status_code
-        if code >= 500 and attempt < KKN_FETCH_RETRIES:
-          delay = KKN_FETCH_BACKOFF ** attempt
-          print_log(f"_get_kkn_program HTTP {code} (attempt {attempt}/{KKN_FETCH_RETRIES}), retrying in {delay:.1f}s", "WARN")
+        if code >= 500 and attempt < fetch_retries:
+          delay = fetch_backoff ** attempt
+          print_log(f"_get_kkn_program HTTP {code} (attempt {attempt}/{fetch_retries}), retrying in {delay:.1f}s", "WARN")
           last_exc = e
           await asyncio.sleep(delay)
           continue
         print_log(f"HTTP error occurred: {code} - {e}", "ERROR")
         return None
       except httpx.RequestError as e:
-        if attempt < KKN_FETCH_RETRIES:
-          delay = KKN_FETCH_BACKOFF ** attempt
-          print_log(f"_get_kkn_program {type(e).__name__} (attempt {attempt}/{KKN_FETCH_RETRIES}), retrying in {delay:.1f}s", "WARN")
+        if attempt < fetch_retries:
+          delay = fetch_backoff ** attempt
+          print_log(f"_get_kkn_program {type(e).__name__} (attempt {attempt}/{fetch_retries}), retrying in {delay:.1f}s", "WARN")
           last_exc = e
           await asyncio.sleep(delay)
           continue
@@ -162,7 +161,7 @@ class KKN:
         return None
 
     if last_exc:
-      print_log(f"_get_kkn_program exhausted {KKN_FETCH_RETRIES} retries: {repr(last_exc)}", "ERROR")
+      print_log(f"_get_kkn_program exhausted {fetch_retries} retries: {repr(last_exc)}", "ERROR")
     return None
 
   # HACK:
@@ -179,31 +178,29 @@ class KKN:
       print_log("No Programs found")
       return
 
+    program_list = list(programs or self.main_program.keys())
+    target_pool = max(1, min(pool_size, len(program_list)))
+
     temp_pool = []
     if auth_provider:
       cached_client = await auth_provider.login(reuse_session=True)
       if cached_client is None:
         cached_client = await auth_provider.login(reuse_session=False)
-      if cached_client is None:
-        temp_pool = []
-      else:
+      if cached_client is not None:
         temp_pool = [cached_client]
-        for i in range(1, pool_size):
-          await asyncio.sleep(0.4 * i)
-          c = await auth_provider.login(reuse_session=False)
-          if c is not None:
-            temp_pool.append(c)
-        if len(temp_pool) < 2:
-          extra = await auth_provider.login(reuse_session=False)
-          if extra is not None:
-            temp_pool.append(extra)
-        temp_pool = temp_pool[:pool_size]
+        if target_pool > 1:
+          async def _staggered_login(idx: int):
+            await asyncio.sleep(0.25 * idx)
+            return await auth_provider.login(reuse_session=False)
+
+          extra_clients = await asyncio.gather(*[_staggered_login(i) for i in range(1, target_pool)])
+          temp_pool.extend(c for c in extra_clients if c is not None)
+        temp_pool = temp_pool[:target_pool]
 
     active_clients = temp_pool if temp_pool else [self.client]
     client_cycle = itertools.cycle(active_clients)
 
     tasks = []
-    program_list = programs or self.main_program.keys()
     for p_id in program_list:
       worker = next(client_cycle)
       tasks.append(self.get_logbook_entries_by_id(p_id, worker))
@@ -222,8 +219,9 @@ class KKN:
         self.main_program[p_id]["entries"] = entries
 
     if retry_tasks:
+      fetch_backoff = float(os.getenv("KKN_FETCH_BACKOFF", "1.5"))
       print_log(f"Retrying logbook entries for {len(retry_tasks)} program(s)", "WARN")
-      await asyncio.sleep(KKN_FETCH_BACKOFF)
+      await asyncio.sleep(fetch_backoff)
       retry_results = await asyncio.gather(*retry_tasks)
       for p_id, entries in zip(retry_pids, retry_results):
         self.main_program[p_id]["entries"] = entries or []
